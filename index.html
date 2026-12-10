@@ -250,6 +250,9 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
 .mp-box button.secondary{background:#e9f4ee;color:#174b43;border:1px solid #b8d5c5}
 #mpStatus{grid-column:1/-1;margin:0;font-size:12px;text-align:center;color:#245d4a;min-height:18px}
 #mpRoomBadge{position:absolute;top:76px;left:50%;transform:translateX(-50%);z-index:8;background:#143f37;color:white;padding:5px 12px;border-radius:20px;font:800 12px var(--f-body);pointer-events:none}
+
+/* Daily quests and progression */
+#sr .quest-panel{margin:12px 0;padding:12px;border:1px solid rgba(16,50,58,.14);border-radius:16px;background:linear-gradient(135deg,#fff8df,#e9fff2);box-shadow:0 5px 0 rgba(16,50,58,.08)}#sr .quest-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:800;color:#10323a}#sr .quest-head small{font-size:11px;color:#4a6f78}#sr .quest-row{margin-top:9px;font-size:12px;color:#244b50}#sr .quest-line{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px}#sr .quest-track{height:7px;border-radius:99px;background:#cfe2d5;overflow:hidden}#sr .quest-fill{height:100%;background:linear-gradient(90deg,#ffb627,#1fba78);border-radius:99px;transition:width .2s}#sr .quest-reward{font-size:10px;color:#8a5b00;font-weight:800}#sr .progress-pill{display:flex;justify-content:space-between;gap:8px;margin-top:8px;padding:7px 10px;border-radius:12px;background:#10323a;color:white;font-size:12px;font-weight:800}
 </style>
 </head>
 <body>
@@ -326,7 +329,8 @@ window.SR_ADS = {
     <p class='tagline'>Ten snakes. One shrinking ring. Grow big enough to swallow the rest.</p>
     <div class='card'>
       <div class='field'><label for='nameIn'>YOUR NAME</label><input autocomplete='off' id='nameIn' maxlength='14' spellcheck='false' value='You'/></div>
-      <div class='field'><span class='lbl' id='skinLbl'>SKIN</span><div aria-labelledby='skinLbl' id='skins' role='radiogroup'></div></div>
+      <div class='field'><span class='lbl' id='skinLbl'>SKIN</span><div aria-labelledby='skinLbl' id='skins' role='radiogroup'></div>
+      <div class='quest-panel' id='questPanel'><div class='quest-head'><span>🏆 DAILY CHALLENGES</span><small id='questDate'>TODAY</small></div><div id='questList'></div><div class='progress-pill'><span id='playerLevel'>LEVEL 1</span><span id='playerWallet'>🪙 0 COINS</span><span id='playerXP'>0 XP</span></div></div></div>
       <details id='how'><summary>How to play</summary>
       <ul class='rules'>
         <li style='--dot:#ffc93c'>Eat fruit to grow. Bananas, grapes, watermelons and golden apples are worth the most.</li>
@@ -336,10 +340,11 @@ window.SR_ADS = {
       </ul>
       </details>
       <div class='mp-box'>
+        <button id='globalArenaBtn' type='button'>🌐 JOIN GLOBAL ONLINE ARENA</button>
         <button id='createRoomBtn' type='button'>CREATE TEAM ROOM</button>
         <button id='joinRoomBtn' class='secondary' type='button'>JOIN ROOM</button>
         <input id='roomCodeIn' maxlength='6' placeholder='ENTER 6-DIGIT ROOM CODE' autocomplete='off' inputmode='numeric'/>
-        <p id='mpStatus'>Create a room and share its code with your teammate.</p>
+        <p id='mpStatus'>Connecting to online arena…</p><p id='mpOnlineCount' aria-live='polite'>🌐 Checking online players…</p>
       </div>
       <button class='btn' id='playBtn' type='button'>PLAY</button>
       <p class='keys' id='keysHint'>Mouse to steer. Hold click or Space to boost (costs length). WASD or arrow keys also steer.</p>
@@ -447,6 +452,7 @@ try {
     firebaseUser = cred.user;
     firebaseReady = true;
     window.__srFirebase.connected = true;
+    joinGlobalArena().catch(err=>console.warn('Auto matchmaking setup failed:',err));
     $('cloudStatus').textContent = 'Online';
     const topQuery = query(ref(firebaseDb, 'serpentRoyale/leaderboard'), orderByChild('points'), limitToLast(10));
     onValue(topQuery, snap => {
@@ -506,10 +512,25 @@ async function saveRunToFirebase(player, result) {
 
 
 /* =========================================================
-   Firebase room multiplayer (two-player co-op)
+   Firebase multiplayer: shared global arena + private team rooms
    ========================================================= */
-let mpRoomCode = null, mpUnsub = null, mpLastSend = 0, mpRemote = new Map();
+let mpRoomCode = null, mpUnsub = null, mpPresenceUnsub = null, mpLastSend = 0, mpRemote = new Map();
 const mpStatus = (msg) => { const el = $('mpStatus'); if (el) el.textContent = msg; };
+async function joinGlobalArena(){
+  if(!firebaseDb || !firebaseReady || !firebaseUser){mpStatus('Connecting to online server… please try again in a moment.');return;}
+  try{
+    if(mpUnsub){mpUnsub();mpUnsub=null;}
+    if(mpRoomCode && mpRoomCode!=='GLOBAL') await remove(ref(firebaseDb,'serpentRoyale/rooms/'+mpRoomCode+'/players/'+firebaseUser.uid)).catch(()=>{});
+    mpRoomCode='GLOBAL';
+    const playerRef=ref(firebaseDb,'serpentRoyale/rooms/GLOBAL/players/'+firebaseUser.uid);
+    await set(playerRef,{name:(store.get('name','You')||'You').slice(0,14),team:'GLOBAL',joinedAt:Date.now(),alive:false,playing:false});
+    await onDisconnect(playerRef).remove();
+    if(mpPresenceUnsub)mpPresenceUnsub();
+    mpPresenceUnsub=onValue(ref(firebaseDb,'serpentRoyale/rooms/GLOBAL/players'),snap=>{const players=snap.val()||{};const count=Object.keys(players).length;const el=$('mpOnlineCount');if(el)el.textContent='🌐 '+count+' player'+(count===1?'':'s')+' online • AI fills empty matches';});
+    mpStatus('Online arena ready. Press PLAY to join real players; AI keeps the match active.');
+    $('mpRoomBadge').textContent='🌐 GLOBAL ARENA';$('mpRoomBadge').hidden=false;
+  }catch(e){console.warn('Global arena join failed',e);mpStatus('Could not connect. Check Firebase Realtime Database rules and Anonymous Auth.');mpRoomCode=null;}
+}
 function makeRoomCode(){ return String(Math.floor(100000 + Math.random()*900000)); }
 async function createTeamRoom(){
   if(!firebaseDb || !firebaseReady || !firebaseUser){ mpStatus('Firebase login not ready. Please wait and try again.'); return; }
@@ -550,6 +571,7 @@ function attachRoomSync(){
     const players=snap.val()||{};
     for(const [id,data] of Object.entries(players)){
       if(id===firebaseUser.uid)continue;
+      if(data.playing!==true){const inactive=mpRemote.get(id);if(inactive){removeSnake(inactive);G.snakes=G.snakes.filter(x=>x!==inactive);mpRemote.delete(id);}continue;}
       let other=mpRemote.get(id);
       if(!other){
         const angle=rand(0,TAU), skin=SKINS[(clamp(store.get('skin',0),0,SKINS.length-1)+5)%SKINS.length];
@@ -557,14 +579,14 @@ function attachRoomSync(){
         other.ai=null;other.remote=true;other.teamId=mpRoomCode;other.remoteUid=id;other.invuln=0;
         mpRemote.set(id,other);G.snakes.push(other);
       }
-      other.name=data.name||'Teammate';other.tag.textContent=other.name+' • TEAM';
+      other.name=data.name||'Player';other.tag.textContent=other.name+(mpRoomCode==='GLOBAL'?' • ONLINE':' • TEAM');
       if(data.x!=null){other.x=data.x;other.z=data.z;other.angle=data.angle||other.angle;other.mass=data.mass||other.mass;other.dm=other.mass;other.kills=data.kills||0;other.points=data.points||0;other.alive=data.alive!==false;
         if(Array.isArray(data.path)&&data.path.length){other.path=data.path.map(q=>({x:q[0],z:q[1]}));layoutSnake(other);}
       }
     }
     for(const [id,other] of mpRemote){if(!players[id]){removeSnake(other);G.snakes=G.snakes.filter(x=>x!==other);mpRemote.delete(id);}}
   });
-  $('mpRoomBadge').textContent='TEAM ROOM '+mpRoomCode;$('mpRoomBadge').hidden=false;
+  $('mpRoomBadge').textContent=mpRoomCode==='GLOBAL'?'🌐 GLOBAL ARENA':'TEAM ROOM '+mpRoomCode;$('mpRoomBadge').hidden=false;
 }
 function publishMyState(now){
   if(!mpRoomCode||!firebaseDb||!firebaseUser||!G.player||now-mpLastSend<100)return;
@@ -572,7 +594,7 @@ function publishMyState(now){
   const path=p.path.slice(-24).map(q=>[+q.x.toFixed(2),+q.z.toFixed(2)]);
   update(ref(firebaseDb,'serpentRoyale/rooms/'+mpRoomCode+'/players/'+firebaseUser.uid),{
     name:p.name,x:+p.x.toFixed(2),z:+p.z.toFixed(2),angle:+p.angle.toFixed(3),mass:+p.mass.toFixed(2),
-    points:p.points||0,kills:p.kills||0,alive:!!p.alive,path,updatedAt:Date.now()
+    points:p.points||0,kills:p.kills||0,alive:!!p.alive,playing:true,path,updatedAt:Date.now()
   }).catch(e=>console.warn('Multiplayer sync failed',e));
 }
 
@@ -1563,7 +1585,7 @@ function startEaten(b, a) {
   a.kills++; a.chomp = 0.45;
   spill(b, b.mass * 0.22, false);
   feed(a.name + ' ate ' + b.name);
-  if (a.isPlayer) { Sound.kill(); haptic([25, 40, 25]); toast('You ate ' + b.name + '!', 'good'); if (!reduceMotion) cam.shake = 0.3; }
+  if (a.isPlayer) { addCareerProgress('kills',1);career.coins+=25;career.xp+=40;store.set('career',career);updateCareerUI();Sound.kill();haptic([25,40,25]);toast('⚔️ '+b.name+' defeated! +25 COINS','good');if(!reduceMotion)cam.shake=0.3; }
   else if (b.isPlayer) { Sound.lose(); haptic(220); }
   else if (G.player && G.player.alive && Math.hypot(a.x - G.player.x, a.z - G.player.z) < 30) Sound.far();
 }
@@ -1848,7 +1870,7 @@ function updateFood(dt) {
       const d = Math.sqrt(d2), ft = FOODS[f.t];
       if (d < er + ft.size * 0.5) {
         f.dead = true; s.mass += f.value; s.chomp = Math.max(s.chomp, 0.12);
-        if (s.isPlayer) { s.points = (s.points || 0) + 1; Sound.eat(f.value); toast('+1 POINT  •  ' + s.points + ' TOTAL', 'good'); }
+        if (s.isPlayer) { s.points=(s.points||0)+1;s.combo=(s.comboAt&&G.time-s.comboAt<4)?(s.combo||0)+1:1;s.comboAt=G.time;Sound.eat(f.value);addCareerProgress('fruit',1);career.coins+=Math.max(1,Math.round(f.value*2));career.xp+=2;store.set('career',career);updateCareerUI();toast((s.combo>=3?'🔥 '+s.combo+'× COMBO!  ':'')+'+1 POINT  •  '+s.points+' TOTAL','good'); }
         burst(f.x, 0.6, f.z, f.col || ft.splashC, f.value >= 1.3 ? 12 : 5, 3.5, 0.09);
       } else {
         const step = Math.min(d, (9 + s.speed) * dt);
@@ -2159,6 +2181,14 @@ function popunder() {
   try { window.open(link, '_blank', 'noopener'); } catch (e) {}
 }
 
+// Persistent daily challenges, XP, coins and fruit combo rewards
+const dayKey=new Date().toISOString().slice(0,10);
+let career=store.get('career',{xp:0,coins:0,level:1,day:'',quests:{fruit:0,kills:0,time:0},claimed:{}});
+if(career.day!==dayKey){career.day=dayKey;career.quests={fruit:0,kills:0,time:0};career.claimed={};store.set('career',career);}
+const questDefs=[{id:'fruit',label:'Eat 20 fruits',goal:20,reward:60},{id:'kills',label:'Defeat 3 snakes',goal:3,reward:100},{id:'time',label:'Survive for 2 minutes',goal:120,reward:80}];
+function updateCareerUI(){const list=$('questList');if(!list)return;list.innerHTML='';questDefs.forEach(d=>{const v=career.quests[d.id]||0,row=document.createElement('div');row.className='quest-row';const line=document.createElement('div');line.className='quest-line';const label=document.createElement('b');label.textContent=(career.claimed[d.id]?'✓ ':'')+d.label;const count=document.createElement('span');count.textContent=d.id==='time'?Math.floor(v)+'/'+d.goal+'s':v+'/'+d.goal;line.append(label,count);const track=document.createElement('div');track.className='quest-track';const fill=document.createElement('div');fill.className='quest-fill';fill.style.width=(100*v/d.goal)+'%';track.append(fill);const reward=document.createElement('div');reward.className='quest-reward';reward.textContent=career.claimed[d.id]?'REWARD CLAIMED':'REWARD 🪙 '+d.reward;row.append(line,track,reward);list.append(row);});career.level=1+Math.floor(career.xp/250);$('playerLevel').textContent='LEVEL '+career.level;$('playerWallet').textContent='🪙 '+career.coins+' COINS';$('playerXP').textContent=career.xp+' XP';}
+function addCareerProgress(id,n=1){const d=questDefs.find(x=>x.id===id);career.quests[id]=Math.min(d.goal,(career.quests[id]||0)+n);if(career.quests[id]>=d.goal&&!career.claimed[id]){career.claimed[id]=true;career.coins+=d.reward;career.xp+=d.reward;toast('CHALLENGE COMPLETE +'+d.reward+' COINS','good');}updateCareerUI();store.set('career',career);}
+updateCareerUI();
 const skinsEl = $('skins');
 SKINS.forEach((sk, i) => {
   const b = document.createElement('button');
@@ -2201,8 +2231,8 @@ function startGame() {
   root.classList.add('playing');
   G.mode = 'play';
   newMatch(true);
-  if (mpRoomCode) { G.player.teamId = mpRoomCode; attachRoomSync(); }
-  banner('GO!', mpRoomCode ? 'Protect your teammate • Hunt enemies' : 'Eat fruit, grow, survive');
+  if (mpRoomCode) { G.player.teamId = mpRoomCode; update(ref(firebaseDb,'serpentRoyale/rooms/'+mpRoomCode+'/players/'+firebaseUser.uid),{playing:true,alive:true,name:G.player.name}).catch(()=>{}); attachRoomSync(); }
+  banner('GO!', mpRoomCode==='GLOBAL' ? 'Global Arena • Hunt online players!' : mpRoomCode ? 'Protect your teammate • Hunt enemies' : 'Eat fruit, grow, survive');
   canvas.focus({ preventScroll: true });
 }
 function showOver() {
@@ -2221,9 +2251,11 @@ function showOver() {
   $('oTime').textContent = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
   $('over').hidden = false; $('hud').hidden = true;
   root.classList.remove('playing');
+  if(mpRoomCode&&firebaseDb&&firebaseUser)update(ref(firebaseDb,'serpentRoyale/rooms/'+mpRoomCode+'/players/'+firebaseUser.uid),{playing:false,alive:false}).catch(()=>{});
   showAds('over');
   $('againBtn').focus({ preventScroll: true });
 }
+$('globalArenaBtn').addEventListener('click', joinGlobalArena);
 $('createRoomBtn').addEventListener('click', createTeamRoom);
 $('joinRoomBtn').addEventListener('click', joinTeamRoom);
 $('playBtn').addEventListener('click', startGame);
@@ -2231,7 +2263,7 @@ $('againBtn').addEventListener('click', () => { popunder(); startGame(); });
 function goMenu() {
   $('over').hidden = true; $('hud').hidden = true; $('menu').hidden = false;
   root.classList.remove('playing');
-  G.mode = 'menu'; if(mpUnsub){mpUnsub();mpUnsub=null;} mpRemote.clear(); $('mpRoomBadge').hidden=true; newMatch(false);
+  G.mode = 'menu'; if(mpUnsub){mpUnsub();mpUnsub=null;} if(mpRoomCode&&firebaseDb&&firebaseUser)update(ref(firebaseDb,'serpentRoyale/rooms/'+mpRoomCode+'/players/'+firebaseUser.uid),{playing:false,alive:false}).catch(()=>{}); mpRemote.clear(); $('mpRoomBadge').hidden=true; newMatch(false);
   showAds('menu');
 }
 $('menuBtn').addEventListener('click', () => { popunder(); goMenu(); });
@@ -2260,6 +2292,7 @@ function watchFrameRate(rawDt) {
 function frame(now) {
   const raw = (now - last) / 1000; last = now;
   const dt = Math.min(raw, 1 / 20);
+  if(G.mode==='play'&&G.player&&G.player.alive&&!G.paused){career._timeAcc=(career._timeAcc||0)+dt;if(career._timeAcc>=1){const secs=Math.floor(career._timeAcc);career._timeAcc-=secs;addCareerProgress('time',secs);}}
   if (G.mode === 'play' && mpRoomCode) publishMyState(now);
   if (!document.hidden && !window.__srPause && !G.paused) {
     if (raw < 0.5) watchFrameRate(raw);
